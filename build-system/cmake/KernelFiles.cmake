@@ -186,3 +186,12 @@ set(SPIRV_VARIANTS
   tilepathocl_generic tilepathocl_amd tilepathocl_nvidia
   rtpathocl_generic rtpathocl_amd rtpathocl_nvidia
 )
+
+# Temporary: suspend the RTPATHOCL bake variants (their clspv compilation is
+# abnormally slow). Reversible: reconfigure with
+# -DLUXRAYS_SPIRV_SKIP_RTPATHOCL=OFF in every build dir that includes this file
+# (out/spirv-build and the main build dir).
+option(LUXRAYS_SPIRV_SKIP_RTPATHOCL "Skip the RTPATHOCL SPIR-V bake variants" ON)
+if(LUXRAYS_SPIRV_SKIP_RTPATHOCL)
+  list(REMOVE_ITEM SPIRV_VARIANTS rtpathocl_generic rtpathocl_amd rtpathocl_nvidia)
+endif()

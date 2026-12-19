@@ -16,67 +16,42 @@
 # limitations under the License.
 ################################################################################
 
-# Compile an OpenCL source in SPIR-V format with the host clang.
+# Compile an OpenCL source in SPIR-V format with clspv.
 #
 # The parameters are read from the PARAMS file (one per line) in order to use
 # exactly the same parameters used to compute the kernel cache hash.
 #
-# SPIRV_COMPILE_MODE selects the compilation chain (see
-# build-system/cmake/SPIRVCompiler.cmake):
-# - "direct": the clang SPIR-V back-end compiles the source in one step.
-# - "spir": the clang emits LLVM bitcode (spir64 pseudo target) and the
-#   LLVM_SPIRV_EXECUTABLE tool (SPIRV-LLVM-Translator) translates it to
-#   SPIR-V. Used where the clang builds don't include the SPIR-V back-end
-#   (e.g. the official Windows ones).
+# clspv (https://github.com/google/clspv) is the only supported compiler
+# (see build-system/cmake/SPIRVCompiler.cmake).
 
-if(NOT DEFINED CLANG_EXECUTABLE OR NOT DEFINED SPIRV_COMPILE_MODE OR NOT DEFINED SRC OR NOT DEFINED PARAMS OR NOT DEFINED DST)
-  message(FATAL_ERROR "Usage: cmake -DCLANG_EXECUTABLE=... -DSPIRV_COMPILE_MODE=... -DSRC=... -DPARAMS=... -DDST=... -P CompileSPIRV.cmake")
+if(NOT DEFINED CLSPV_EXECUTABLE OR NOT DEFINED SRC OR NOT DEFINED PARAMS OR NOT DEFINED DST)
+  message(FATAL_ERROR "Usage: cmake -DCLSPV_EXECUTABLE=... -DSRC=... -DPARAMS=... -DDST=... -P CompileSPIRV.cmake")
 endif()
 
 file(STRINGS ${PARAMS} SPIRV_PARAMETERS)
 
-if(SPIRV_COMPILE_MODE STREQUAL "direct")
-  execute_process(
-    COMMAND ${CLANG_EXECUTABLE} --target=spirv64-unknown-unknown -x cl
-    ${SPIRV_PARAMETERS}
-    -c ${SRC} -o ${DST}
-    RESULT_VARIABLE SPIRV_RESULT
-    OUTPUT_VARIABLE SPIRV_OUTPUT
-    ERROR_VARIABLE SPIRV_OUTPUT
-  )
-  if(NOT SPIRV_RESULT EQUAL 0)
-    message(FATAL_ERROR "Unable to compile ${SRC} in SPIR-V format:\n${SPIRV_OUTPUT}")
+# clspv expects "-D" and the macro definition as separate arguments
+# --cl-single-precision-constant: treat unsuffixed (double) floating-point
+#   literals as single precision, so the baked modules do not require the
+#   Float64 capability (rejected by no-fp64 devices such as Intel iGPUs)
+# --spv-version=1.3: StorageBuffer storage class is core in SPIR-V 1.3, so
+#   the SPV_KHR_storage_buffer_storage_class extension is not declared
+#   (unknown to some IL loaders, e.g. Intel's cl_khr_il_program)
+set(SPIRV_CLSPV_PARAMETERS --cl-single-precision-constant --spv-version=1.3)
+foreach(param ${SPIRV_PARAMETERS})
+  if(param MATCHES "^-D (.*)$")
+    list(APPEND SPIRV_CLSPV_PARAMETERS "-D" "${CMAKE_MATCH_1}")
+  else()
+    list(APPEND SPIRV_CLSPV_PARAMETERS "${param}")
   endif()
-elseif(SPIRV_COMPILE_MODE STREQUAL "spir")
-  if(NOT DEFINED LLVM_SPIRV_EXECUTABLE OR LLVM_SPIRV_EXECUTABLE STREQUAL "")
-    message(FATAL_ERROR "SPIRV_COMPILE_MODE is 'spir' but LLVM_SPIRV_EXECUTABLE is not set")
-  endif()
+endforeach()
 
-  # Step 1/2: OpenCL C -> LLVM bitcode
-  set(SPIRV_BC "${DST}.bc")
-  execute_process(
-    COMMAND ${CLANG_EXECUTABLE} --target=spir64-unknown-unknown -x cl
-    ${SPIRV_PARAMETERS}
-    -emit-llvm -c ${SRC} -o ${SPIRV_BC}
-    RESULT_VARIABLE SPIRV_RESULT
-    OUTPUT_VARIABLE SPIRV_OUTPUT
-    ERROR_VARIABLE SPIRV_OUTPUT
-  )
-  if(NOT SPIRV_RESULT EQUAL 0)
-    message(FATAL_ERROR "Unable to compile ${SRC} in SPIR format:\n${SPIRV_OUTPUT}")
-  endif()
-
-  # Step 2/2: LLVM bitcode -> SPIR-V
-  execute_process(
-    COMMAND ${LLVM_SPIRV_EXECUTABLE} ${SPIRV_BC} -o ${DST}
-    RESULT_VARIABLE SPIRV_RESULT
-    OUTPUT_VARIABLE SPIRV_OUTPUT
-    ERROR_VARIABLE SPIRV_OUTPUT
-  )
-  file(REMOVE ${SPIRV_BC})
-  if(NOT SPIRV_RESULT EQUAL 0)
-    message(FATAL_ERROR "Unable to translate ${SPIRV_BC} in SPIR-V format:\n${SPIRV_OUTPUT}")
-  endif()
-else()
-  message(FATAL_ERROR "Unknown SPIRV_COMPILE_MODE: ${SPIRV_COMPILE_MODE}")
+execute_process(
+  COMMAND ${CLSPV_EXECUTABLE} ${SPIRV_CLSPV_PARAMETERS} ${SRC} -o ${DST}
+  RESULT_VARIABLE SPIRV_RESULT
+  OUTPUT_VARIABLE SPIRV_OUTPUT
+  ERROR_VARIABLE SPIRV_OUTPUT
+)
+if(NOT SPIRV_RESULT EQUAL 0)
+  message(FATAL_ERROR "Unable to compile ${SRC} in SPIR-V format with ${CLSPV_EXECUTABLE}:\n${SPIRV_OUTPUT}")
 endif()

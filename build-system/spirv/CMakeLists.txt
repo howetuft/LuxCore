@@ -71,20 +71,15 @@ target_include_directories(spirv-baker PRIVATE
   "${SOURCE_ROOT}/include"
   "${CMAKE_BINARY_DIR}/generated/include")
 
-# Check the compiler chain used to bake the modules: the direct clang SPIR-V
-# back-end, or - when not available (e.g. the official Windows builds don't
-# include it) - any clang plus the llvm-spirv tool (SPIRV-LLVM-Translator)
+# Check the compiler used to bake the modules: clspv, provided by the
+# LuxCoreBuildTools release (on PATH after 'make deps', see out/tools)
 include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/SPIRVCompiler.cmake")
 find_spirv_compiler()
 
 if(SPIRV_COMPILE_MODE STREQUAL "none")
-  if(NOT CLANG_EXECUTABLE)
-    message(FATAL_ERROR "clang not found: it is required to bake the OpenCL kernels in SPIR-V format")
-  else()
-    message(FATAL_ERROR "No way to compile OpenCL C in SPIR-V format: neither a clang including the SPIR-V back-end nor a clang + llvm-spirv (SPIRV-LLVM-Translator) chain is available. Note: the official Windows clang builds don't include the SPIR-V back-end, but the llvm-spirv tool is available for Windows (e.g. in the MSYS2 or Intel oneAPI packages).")
-  endif()
+  message(FATAL_ERROR "clspv not found or not working: it is required to bake the OpenCL kernels in SPIR-V format. It is provided by the LuxCoreBuildTools release ('make deps' puts it on PATH via out/tools), or install it manually (https://github.com/google/clspv).")
 endif()
-message(STATUS "Baking the OpenCL kernels in SPIR-V format with ${CLANG_EXECUTABLE} (${SPIRV_COMPILE_MODE} mode)")
+message(STATUS "Baking the OpenCL kernels in SPIR-V format with ${CLSPV_EXECUTABLE} (${SPIRV_COMPILE_MODE} mode)")
 
 # Bake the kernel sources and parameters for each variant
 set(baked_dir "${CMAKE_BINARY_DIR}/baked")
@@ -98,9 +93,20 @@ foreach(spirv_variant ${SPIRV_VARIANTS})
   )
 endforeach()
 
+# Render engines to bake, derived from the (possibly filtered) SPIRV_VARIANTS
+set(spirv_bake_engines "")
+foreach(spirv_variant ${SPIRV_VARIANTS})
+  string(REGEX MATCH "^[a-z]+ocl" spirv_engine "${spirv_variant}")
+  string(TOUPPER "${spirv_engine}" spirv_engine)
+  list(FIND spirv_bake_engines "${spirv_engine}" spirv_engine_idx)
+  if(spirv_engine_idx EQUAL -1)
+    list(APPEND spirv_bake_engines "${spirv_engine}")
+  endif()
+endforeach()
+
 add_custom_command(
   OUTPUT ${spirv_baker_outputs}
-  COMMAND $<TARGET_FILE:spirv-baker> ${baked_dir}
+  COMMAND $<TARGET_FILE:spirv-baker> ${baked_dir} ${spirv_bake_engines}
   DEPENDS spirv-baker
   COMMENT "Baking the OpenCL kernel sources for the SPIR-V pre-compilation"
 )
@@ -114,12 +120,10 @@ foreach(spirv_variant ${SPIRV_VARIANTS})
   add_custom_command(
     OUTPUT ${spirv_spv_file}
     COMMAND ${CMAKE_COMMAND}
-      -DCLANG_EXECUTABLE=${CLANG_EXECUTABLE}
-      -DSPIRV_COMPILE_MODE=${SPIRV_COMPILE_MODE}
+      -DCLSPV_EXECUTABLE=${CLSPV_EXECUTABLE}
       -DSRC=${baked_dir}/${spirv_variant}.cl
       -DPARAMS=${baked_dir}/${spirv_variant}.params
       -DDST=${spirv_spv_file}
-      -DLLVM_SPIRV_EXECUTABLE=${LLVM_SPIRV_EXECUTABLE}
       -P "${SOURCE_ROOT}/build-system/cmake/Scripts/CompileSPIRV.cmake"
     DEPENDS
       ${baked_dir}/${spirv_variant}.cl

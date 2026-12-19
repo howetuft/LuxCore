@@ -497,18 +497,16 @@ if(LUXRAYS_PRECOMPILE_SPIRV AND NOT LUXRAYS_DISABLE_OPENCL AND NOT CMAKE_CROSSCO
     message(STATUS "Using the pre-baked OpenCL kernels in SPIR-V format from ${spirv_baked_dir}")
   else()
     #--------------------------------------------------------------------
-    # Bake the modules with the host clang: the direct clang SPIR-V
-    # back-end, or - when not available (e.g. the official Windows builds
-    # don't include it) - any clang plus the llvm-spirv tool
-    # (SPIRV-LLVM-Translator)
+    # Bake the modules with clspv (provided by the LuxCoreBuildTools
+    # release, on PATH after 'make deps')
     #--------------------------------------------------------------------
     include("${PROJECT_SOURCE_DIR}/build-system/cmake/SPIRVCompiler.cmake")
     find_spirv_compiler()
 
     if(SPIRV_COMPILE_MODE STREQUAL "none")
-      message(STATUS "No way to compile OpenCL C in SPIR-V format (neither a clang including the SPIR-V back-end nor a clang + llvm-spirv chain): OpenCL kernels pre-compilation disabled")
+      message(STATUS "clspv not found: OpenCL kernels pre-compilation disabled")
     else()
-      message(STATUS "Pre-compiling the OpenCL kernels in SPIR-V format with ${CLANG_EXECUTABLE} (${SPIRV_COMPILE_MODE} mode)")
+      message(STATUS "Pre-compiling the OpenCL kernels in SPIR-V format with ${CLSPV_EXECUTABLE} (${SPIRV_COMPILE_MODE} mode)")
 
         # The tool used to write the kernel sources and parameters. The stub of
         # the embedded SPIR-V registry is included as a source because
@@ -545,9 +543,21 @@ if(LUXRAYS_PRECOMPILE_SPIRV AND NOT LUXRAYS_DISABLE_OPENCL AND NOT CMAKE_CROSSCO
           )
         endforeach()
 
+        # Render engines to bake, derived from the (possibly filtered)
+        # SPIRV_VARIANTS
+        set(spirv_bake_engines "")
+        foreach(spirv_variant ${SPIRV_VARIANTS})
+          string(REGEX MATCH "^[a-z]+ocl" spirv_engine "${spirv_variant}")
+          string(TOUPPER "${spirv_engine}" spirv_engine)
+          list(FIND spirv_bake_engines "${spirv_engine}" spirv_engine_idx)
+          if(spirv_engine_idx EQUAL -1)
+            list(APPEND spirv_bake_engines "${spirv_engine}")
+          endif()
+        endforeach()
+
         add_custom_command(
           OUTPUT ${spirv_baker_outputs}
-          COMMAND $<TARGET_FILE:spirv-baker> ${spirv_baked_dir}
+          COMMAND $<TARGET_FILE:spirv-baker> ${spirv_baked_dir} ${spirv_bake_engines}
           DEPENDS spirv-baker
           COMMENT "Baking the OpenCL kernel sources for the SPIR-V pre-compilation"
         )
@@ -560,12 +570,10 @@ if(LUXRAYS_PRECOMPILE_SPIRV AND NOT LUXRAYS_DISABLE_OPENCL AND NOT CMAKE_CROSSCO
           add_custom_command(
             OUTPUT ${spirv_spv_file}
             COMMAND ${CMAKE_COMMAND}
-              -DCLANG_EXECUTABLE=${CLANG_EXECUTABLE}
-              -DSPIRV_COMPILE_MODE=${SPIRV_COMPILE_MODE}
+              -DCLSPV_EXECUTABLE=${CLSPV_EXECUTABLE}
               -DSRC=${spirv_baked_dir}/${spirv_variant}.cl
               -DPARAMS=${spirv_baked_dir}/${spirv_variant}.params
               -DDST=${spirv_spv_file}
-              -DLLVM_SPIRV_EXECUTABLE=${LLVM_SPIRV_EXECUTABLE}
               -P "${PROJECT_SOURCE_DIR}/build-system/cmake/Scripts/CompileSPIRV.cmake"
             DEPENDS
               ${spirv_baked_dir}/${spirv_variant}.cl

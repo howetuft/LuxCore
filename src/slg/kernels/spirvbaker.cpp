@@ -61,12 +61,21 @@ static void AddDeviceParameters(vector<string> &params) {
 }
 
 int main(int argc, char *argv[]) {
-	if (argc != 2) {
-		cerr << "Usage: " << argv[0] << " <output dir>" << endl;
+	if (argc < 2) {
+		cerr << "Usage: " << argv[0] << " <output dir> [render engine ...]" << endl;
 		return EXIT_FAILURE;
 	}
 
 	const string outDir = argv[1];
+
+	// Render engines to bake; default: all of them (backward compatible)
+	vector<string> renderEngineTypes;
+	if (argc > 2) {
+		for (int i = 2; i < argc; ++i)
+			renderEngineTypes.push_back(argv[i]);
+	} else {
+		renderEngineTypes = { "PATHOCL", "TILEPATHOCL", "RTPATHOCL" };
+	}
 
 	// The exact source compiled at run time when opencl.splitkernels.enable
 	// is disabled (i.e. the monolithic source)
@@ -75,7 +84,6 @@ int main(int argc, char *argv[]) {
 		GetPathOCLBaseKernelSources() +
 		KernelSource_pathoclbase_kernels_micro;
 
-	const string renderEngineTypes[] = { "PATHOCL", "TILEPATHOCL", "RTPATHOCL" };
 	// (parameter, short name used in the file names)
 	const std::pair<const char *, const char *> platformDefines[] = {
 		{ "-D LUXCORE_GENERIC_OPENCL", "generic" },

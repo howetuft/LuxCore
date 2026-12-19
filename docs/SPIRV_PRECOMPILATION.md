@@ -11,16 +11,15 @@ absent from the driver.
 The kernels are baked with the `make spirv` command, through a
 dependency-free standalone project (`build-system/spirv`): no `make deps`, no
 conan, no LuxCoreDeps - only a C++20 compiler with the boost headers, CMake,
-Ninja and a clang able to compile OpenCL C in SPIR-V format.
+Ninja and clspv able to compile OpenCL C in SPIR-V format.
 
 The SPIR-V format is platform independent: the modules baked once can be
 embedded by the build on any platform (it is what the CI does, baking them
 once under Linux and serving them to all the build legs).
 
 This document is a practical guide for **Windows**, where the bake needs a
-bit of setup (on Linux, `apt install g++ clang cmake ninja-build llvm-spirv libboost-dev`
-and `make spirv` usually just works, the distribution clang including the
-SPIR-V back-end).
+bit of setup (on Linux, `apt install g++ cmake ninja-build libboost-dev` plus
+clspv on PATH, and `make spirv` usually just works).
 
 ## Quick summary
 
@@ -31,14 +30,14 @@ From a Windows terminal:
 > make luxcore        (or luxcoreui, luxcoreconsole, ...)
 ```
 
-The first command bakes the modules in `out\spirv-build\baked` (~9 files of a
+The first command bakes the modules in `out\\spirv-build\\baked` (~9 files of a
 few MB each). The second one - like any build target - configures CMake with
 `LUXRAYS_SPIRV_BAKED_DIR` pointing at the bake, and the modules are embedded
 in the binaries. The configuration log confirms it:
 
 ```
 -- Using the pre-baked OpenCL kernels in SPIR-V format from
-   <...>\out\spirv-build\baked
+   <...>\\out\\spirv-build\\baked
 ```
 
 Without any bake, the build proceeds as before (no embedded modules, source
@@ -52,73 +51,29 @@ compilation at run time). `make clear` also removes the bake.
 | CMake, Ninja | the bake project (`-G Ninja`) | already needed to build LuxCore |
 | C++20 compiler | the `spirv-baker` tool of the bake project | MSVC (a VS developer prompt) or any other |
 | Boost (headers) | the `spirv-baker` tool includes luxrays/slg headers using them | MSYS2 `mingw-w64-ucrt-x86_64-boost`; Linux `libboost-dev`; with MSVC, provide a matching boost (the compiled `iostreams` and `serialization` libraries are needed at link time) |
-| clang | compiling the kernels to SPIR-V (or to LLVM bitcode, see below) | see the next section |
-| `llvm-spirv` | only if the clang lacks the SPIR-V back-end | see the next section |
+| clspv | compiling the kernels to SPIR-V | provided by the LuxCoreBuildTools release (`make deps` puts it on PATH via `out/tools`), or install it manually: https://github.com/google/clspv |
 
-The point to understand: the official Windows clang builds (LLVM.org
-installer, Chocolatey) **do not include the SPIR-V back-end** (the `spirv64`
-target). The bake falls back - automatically, probed at configure time - on
-the two-step pipeline, which works with *any* clang:
+The kernels are compiled to SPIR-V with **clspv**
+(https://github.com/google/clspv), which compiles OpenCL C directly to SPIR-V
+and works the same way on every platform - Windows included, no MSYS2 or
+oneAPI setup needed.
 
-```
-clang --target=spir64-unknown-unknown -x cl -emit-llvm -c kernel.cl -o kernel.bc
-llvm-spirv kernel.bc -o kernel.spv
-```
-
-The `spir64` pseudo target is available in every clang build; the
-SPIRV-LLVM-Translator (`llvm-spirv.exe`) translates the LLVM bitcode to
-SPIR-V. The selected mode (`direct` or `spir`) is displayed at configure
-time.
-
-### Recommended: MSYS2
-
-MSYS2 provides both tools as native Windows binaries, version-matched:
-
-1. Install [MSYS2](https://www.msys2.org) (e.g. in `C:\msys64`).
-
-2. From an MSYS2 shell (the `UCRT64` one is a good default):
-
-   ```
-   pacman -Syu
-   pacman -S mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-spirv-llvm-translator mingw-w64-ucrt-x86_64-boost
-   ```
-
-   (the `mingw64` and `clang64` environments provide the same packages, pick
-   one and stay consistent with it).
-
-3. Make the MSYS2 environment visible to the LuxCore build. From `cmd.exe`:
-
-   ```
-   set PATH=C:\msys64\ucrt64\bin;%PATH%
-   ```
-
-   (make it permanent with `setx` or the system settings if you prefer).
+clspv is provided by the
+[LuxCoreBuildTools](https://github.com/LuxCoreRender/LuxCoreBuildTools)
+release: after `make deps`, its bin directory is put on `PATH` (`out/tools`,
+see `build-system/luxmake`). Alternatively, install clspv manually and make
+sure `clspv` (or `clspv.exe`) is on `PATH`. The configure-time probe verifies
+that it can actually compile a kernel to SPIR-V and reports a clear error if
+not.
 
 Note about the compiler of the bake project: the `spirv-baker` tool needs
-boost (see the table above). With the MSYS2 packages above, build it with
-the MSYS2 compiler - from the MSYS2 `UCRT64` shell `g++` is picked up
-automatically - or, from any other shell, configure the bake project with
+boost (see the table above). With the MSYS2 packages, build it with the MSYS2
+compiler - from the MSYS2 `UCRT64` shell `g++` is picked up automatically -
+or, from any other shell, configure the bake project with
 `-DCMAKE_CXX_COMPILER=C:/msys64/ucrt64/bin/g++.exe`. With MSVC, a separately
 provided boost is required instead (e.g. the LuxCoreDeps one, but the
 compiled libraries must then match the toolset/flags of the bake project,
 which is not the case out of the box).
-
-Keep the whole pair (`clang` + `llvm-spirv`) from the same MSYS2
-environment: their versions must match (LLVM bitcode format), and MSYS2
-guarantees it within an environment. The configure-time probe verifies the
-complete chain anyway and reports a clear error if something is off.
-
-Note: the `llvm-spirv.exe` of MSYS2 depends on DLLs of its environment: it
-must be run with the environment `bin` directory in the PATH, as above.
-
-### Alternative: Intel oneAPI
-
-The oneAPI packages ship a standalone `llvm-spirv.exe` for Windows. It works
-with any clang (e.g. the Chocolatey/LLVM.org one), but you are then
-responsible for the version pairing between the clang producing the bitcode
-and the translator: a mismatch is detected by the probe and reported as a
-warning (`... can not translate the LLVM bitcode produced by ...
-(versions mismatch?)`).
 
 ### Not needed for the LuxCore build itself
 
@@ -130,9 +85,8 @@ modules are added.
 ## Baking
 
 From the LuxCore source root, in a terminal with the prerequisites available
-(the MSYS2 `UCRT64` shell is the simplest: run
-`python -m build-system.luxmake spirv` there; from any other shell, see the
-compiler note above):
+(a shell with clspv on PATH - e.g. after `make deps`, or with clspv installed
+manually; run `python -m build-system.luxmake spirv` there):
 
 ```
 > make spirv
@@ -141,27 +95,28 @@ compiler note above):
 Expected output (the interesting lines):
 
 ```
--- Baking the OpenCL kernels in SPIR-V format with C:/msys64/ucrt64/bin/clang.exe (spir mode)
+-- Baking the OpenCL kernels in SPIR-V format with <...>/clspv.exe (clspv mode)
 [...]
 [xx/xx] Compiling pathocl_nvidia in SPIR-V format
 [...]
-INFO:LuxCore:OpenCL kernels baked in SPIR-V format in '<...>\out\spirv-build\baked'
+INFO:LuxCore:OpenCL kernels baked in SPIR-V format in '<...>\\out\\spirv-build\\baked'
 INFO:LuxCore:They will be used by the next 'make config' (see the LUXRAYS_SPIRV_BAKED_DIR CMake variable)
 ```
 
-`direct mode` appears instead of `spir mode` if the clang includes the
-SPIR-V back-end (not the case of the official Windows builds). The MSYS2
-clang runs in `direct mode`, but it drives the `llvm-spirv` tool as its
-back-end helper: the tool must be installed in both cases.
+The bake takes a few minutes (monolithic sources of ~1.2 MB each,
+compiled to SPIR-V in parallel). It writes, in `out\\spirv-build\\baked`:
 
-The bake takes a few minutes (9 monolithic sources of ~1.2 MB each,
-compiled to SPIR-V in parallel). It writes, in `out\spirv-build\baked`:
+- the `.spv` modules (`<engine>_<platform>.spv`, with the engine in
+PATHOCL/TILEPATHOCL/RTPATHOCL and the platform in generic/amd/nvidia);
 
-- 9 `.spv` modules (`<engine>_<platform>.spv`, with the engine in
-  PATHOCL/TILEPATHOCL/RTPATHOCL and the platform in generic/amd/nvidia);
+Note: the RTPATHOCL variants are temporarily suspended (their clspv
+compilation is abnormally slow): `LUXRAYS_SPIRV_SKIP_RTPATHOCL` defaults to
+ON in `build-system/cmake/KernelFiles.cmake`, so only 6 modules are baked.
+Re-enable all 9 by reconfiguring every build dir with
+`-DLUXRAYS_SPIRV_SKIP_RTPATHOCL=OFF`.
 - the matching `.cl` sources and `.params` parameter files (debugging aid);
 - `spirvmanifest.txt`, the list of the modules (used by the build to check
-  the completeness of the directory).
+the completeness of the directory).
 
 The modules are baked with the exact parameters used at run time (including
 the default `scene.epsilon.min/max` and the fast-math OpenCL options), so
@@ -188,13 +143,13 @@ to any directory containing a complete bake. This is how the CI works (baked
 once under Linux, served to all the platforms), and it allows two convenient
 Windows alternatives to a local toolchain:
 
-- **WSL**: bake in the Linux side (`make spirv` inside WSL, where the distro
-  clang includes the SPIR-V back-end), then either let WSL write into a
-  Windows-visible directory or copy `out/spirv-build/baked` across, and set
-  `LUXRAYS_SPIRV_BAKED_DIR` to it;
+- **WSL**: bake in the Linux side (`make spirv` inside WSL, with clspv on
+PATH there), then either let WSL write into a Windows-visible directory or
+copy `out/spirv-build/baked` across, and set
+`LUXRAYS_SPIRV_BAKED_DIR` to it;
 
 - **CI artifacts**: download the bake artifact from a wheels/samples builder
-  run and set `LUXRAYS_SPIRV_BAKED_DIR` to the extracted directory.
+run and set `LUXRAYS_SPIRV_BAKED_DIR` to the extracted directory.
 
 ## Verifying at run time
 
@@ -222,8 +177,8 @@ re-test the SPIR-V ingestion.
 
 | Symptom | Cause / fix |
 |---------|-------------|
-| `No way to compile OpenCL C in SPIR-V format: neither a clang including the SPIR-V back-end nor a clang + llvm-spirv chain is available` (fatal, at `make spirv` configure time) | `clang` or the `clang + llvm-spirv` pair is not visible: install the MSYS2 packages and check the PATH |
-| `... can not translate the LLVM bitcode produced by ... (versions mismatch?)` (warning, configure time) | The clang and `llvm-spirv` versions do not match: use both from the same MSYS2 environment |
+| `clspv not found or not working: it is required to bake the OpenCL kernels in SPIR-V format...` (fatal, at `make spirv` configure time) | `clspv` is not visible on PATH or fails its probe: run `make deps` (puts clspv on PATH via `out/tools`) or install clspv manually and check the PATH |
+| `... can not compile the probe kernel to SPIR-V` (warning, configure time) | The `clspv` found on PATH is broken or not executable: check `clspv --version` |
 | `The embedded pre-compiled SPIR-V modules don't match these kernels ...` (warning, at render time) | The bake is stale (kernel sources changed after it) or the kernel parameters differ (e.g. non-default `scene.epsilon.*`), or the device doesn't support the ingestion: re-run `make spirv` then `make <target>` |
 | `(compiled from source)` on an AMD/Intel device that supports the ingestion | Same as above: check the warning preceding it in the log |
 | `fatal error C1083: Cannot open include file: 'boost/...'` (building `spirv-baker`) | The bake compiler has no boost available: use the MSYS2 compiler + the MSYS2 `boost` package, or provide a matching boost to the compiler of your choice |
