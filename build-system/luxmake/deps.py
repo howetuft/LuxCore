@@ -32,6 +32,14 @@ URL_SUFFIXES = {
     "macOS-ARM64": "macos-15-arm64",
 }
 
+# LuxCoreBuildTools release assets use their own suffixes
+# (and Windows-ARM64 is not built there)
+TOOLS_URL_SUFFIXES = {
+    "Linux-X64": "ubuntu-latest",
+    "Windows-X64": "windows-2022",
+    "macOS-ARM64": "macos-15",
+}
+
 
 def logger_step(step):
     """Log a new step."""
@@ -71,23 +79,46 @@ def find_platform():
 def build_url(
     user,
     release,
+    repo="LuxCoreDeps",
+    asset_prefix="luxcore-deps",
+    suffixes=None,
 ):
     """Build the url to download from."""
-    suffix = URL_SUFFIXES[find_platform()]
+    suffixes = suffixes or URL_SUFFIXES
+    platform = find_platform()
+    if platform not in suffixes:
+        raise RuntimeError(
+            f"No {repo} release asset for platform '{platform}'"
+        )
+    suffix = suffixes[platform]
     if not user:
         user = "LuxCoreRender"
 
     url = (
         "https://github.com",
         user,
-        "LuxCoreDeps",
+        repo,
         "releases",
         "download",
         f"v{release}",
-        f"luxcore-deps-{suffix}.zip",
+        f"{asset_prefix}-{suffix}.zip",
     )
 
     return "/".join(url)
+
+
+def build_tools_url(
+    user,
+    release,
+):
+    """Build the url to download the build tools from."""
+    return build_url(
+        user,
+        release,
+        repo="LuxCoreBuildTools",
+        asset_prefix="luxcore-build-tools",
+        suffixes=TOOLS_URL_SUFFIXES,
+    )
 
 
 def get_profile_name():
@@ -136,6 +167,7 @@ def run_conan(
 def download(
     url,
     destdir,
+    owner="LuxCoreRender",
 ):
     """Download file from url into destdir."""
     # Download artifact
@@ -177,7 +209,7 @@ def download(
             gh_app,
             "attestation",
             "verify",
-            "-oLuxCoreRender",
+            f"-o{owner}",
             "--format",
             "json",
             filepath,
@@ -378,6 +410,16 @@ def main(
         help="Specify dependencies release (override build-settings.json)",
     )
     parser.add_argument(
+        "--tools-user",
+        type=str,
+        help="Specify build tools user (override build-settings.json)",
+    )
+    parser.add_argument(
+        "--tools-release",
+        type=str,
+        help="Specify build tools release (override build-settings.json)",
+    )
+    parser.add_argument(
         "-o",
         "--output",
         type=Path,
@@ -465,6 +507,18 @@ def main(
             user,
             release,
         )
+        tools_user = args.tools_user or settings.get("Tools", {}).get("user", "")
+        tools_release = (
+            args.tools_release or settings.get("Tools", {}).get("release", "")
+        )
+        tools_url = (
+            build_tools_url(
+                tools_user,
+                tools_release,
+            )
+            if tools_release
+            else None
+        )
 
         # Download and unzip
         logger_step("Retrieving dependencies")
@@ -476,6 +530,7 @@ def main(
             download(
                 url,
                 tmpdir,
+                owner=user,
             )
         else:
             logger.info(
@@ -488,6 +543,25 @@ def main(
 
         # Retrieve deps build information
         show_build_info(tmpdir)
+
+        # Retrieve build tools (LuxCoreBuildTools release), in a separate
+        # subfolder: both archives contain conan-cache-save.tgz & co
+        tools_dir = tmpdir / "tools"
+        if tools_url:
+            logger_step("Retrieving build tools")
+            logger.info(
+                "Downloading build tools (url='%s')",
+                tools_url,
+            )
+            tools_dir.mkdir(parents=True, exist_ok=True)
+            download(
+                tools_url,
+                tools_dir,
+                owner=tools_user or "LuxCoreRender",
+            )
+            show_build_info(tools_dir)
+        else:
+            logger.warning("No build tools release configured, skipping")
 
         # Clean
         logger_step("Cleaning local cache")
@@ -502,6 +576,15 @@ def main(
                 tmpdir / "conan-cache-save.tgz",
             ],
         )
+        if tools_url:
+            logger_step("Installing build tools")
+            res = run_conan(
+                [
+                    "cache",
+                    "restore",
+                    tools_dir / "conan-cache-save.tgz",
+                ],
+            )
 
         # Check
         logger_step("Checking integrity")
@@ -628,6 +711,44 @@ def main(
 
             # conan is called here
             run_conan(main_block + end_block)
+
+        # Deploy build tools binaries into the output directory
+        if tools_url:
+            logger_step("Deploying build tools")
+            tools_deploy_dir = output_dir.absolute() / "tools"
+            run_conan(
+                [
+                    "install",
+                    f"--requires=luxcorebuildtools/{tools_release}@luxcore/luxcore",
+                    f"--profile:all={get_profile_name()}",
+                    "--settings=build_type=Release",
+                    "--deployer=full_deploy",
+                    f"--deployer-folder={tools_deploy_dir}",
+                    f"--output-folder={output_dir}",
+                ]
+            )
+            # full_deploy layout: <deployer>/full_deploy/host/<pkg>/<ver>/<build_type>/<arch>/bin
+            tools_host = tools_deploy_dir / "full_deploy" / "host"
+            tools_bins = sorted(
+                p for p in tools_host.glob("*/*/*/*/bin") if p.is_dir()
+            )
+            if not tools_bins:
+                fail(
+                    "Build tools deployed but no bin directory found in %s",
+                    tools_host,
+                )
+            env_file = tools_deploy_dir / "env.sh"
+            with env_file.open("w", encoding="utf-8") as f:
+                f.write(
+                    "export PATH="
+                    + ":".join(f'"{p}"' for p in tools_bins)
+                    + ':$PATH\n'
+                )
+            logger.info(
+                "Build tools deployed to %s (source %s to add them to PATH)",
+                tools_bins,
+                env_file,
+            )
 
         # Show presets
         res = subprocess.run(

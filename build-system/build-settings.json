@@ -9,6 +9,10 @@
     "user": "LuxCoreRender",
     "release": "2.2.4"
   },
+  "Tools": {
+    "user": "howetuft",
+    "release": "0.0.2"
+  },
   "Build": {
     "gcc": "14",
     "cxx": "20"

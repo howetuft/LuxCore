@@ -7,12 +7,15 @@
 import sys
 import functools
 import logging
+import os
 import shutil
 import subprocess
 import tempfile
 import pathlib
 import re
 from dataclasses import dataclass
+
+from .constants import PARAMS
 
 # Logger
 logger = logging.getLogger("LuxCore")
@@ -72,6 +75,19 @@ def run_cmake(
     args = [cmake_app] + args
     logger.debug(" ".join(args))
     # print(" ".join(args))  # Debug
+    # Put build tools (deployed by 'make deps' under out/tools/full_deploy)
+    # on PATH
+    tools_host = PARAMS.BINARY_DIR / "tools" / "full_deploy" / "host"
+    if tools_host.is_dir():
+        tools_bins = [
+            str(p)
+            for p in sorted(tools_host.glob("*/*/*/*/bin"))
+            if p.is_dir()
+        ]
+        if tools_bins:
+            env = kwargs.pop("env", None) or os.environ.copy()
+            env["PATH"] = os.pathsep.join(tools_bins + [env.get("PATH", "")])
+            kwargs["env"] = env
     res = subprocess.run(
         args,
         shell=False,
